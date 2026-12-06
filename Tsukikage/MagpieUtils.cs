@@ -4,41 +4,13 @@ namespace Tsukikage;
 
 internal static class MagpieUtils
 {
-    private static bool s_isMagpieScaling;
+    private static MagpieInfo? s_magpieInfo;
 
     public static int MagpieScalingChangedWindowMessage { get; private set; } = -1;
 
-    private static nint s_magpieWindowHandle;
-
-    private static bool IsMagpieScaling()
-    {
-        if (s_isMagpieScaling)
-        {
-            s_isMagpieScaling = IsMagpieReallyScaling();
-        }
-
-        return s_isMagpieScaling;
-    }
-
-    private static Rectangle s_sourceWindowRect;
-
-    private static Rectangle MagpieWindowRect { get; set; }
-    // public static nint SourceWindowHandle { get; set; }
-
-    private static float s_scaleFactorX;
-    private static float s_scaleFactorY;
-
     public static void Init()
     {
-        nint magpieWindowHandle = GetMagpieWindowHandle();
-
-        bool isMagpieScaling = magpieWindowHandle is not 0;
-        s_isMagpieScaling = isMagpieScaling;
-
-        if (isMagpieScaling)
-        {
-            SetMagpieInfo(magpieWindowHandle);
-        }
+        SetMagpieInfo(GetMagpieWindowHandle());
     }
 
     public static void RegisterToMagpieScalingChangedMessage(nint windowHandle)
@@ -87,20 +59,13 @@ internal static class MagpieUtils
         return (int)WinApi.GetProp(windowHandle, "Magpie.SrcBottom");
     }
 
-    //public static nint GetSourceWindowHande(nint windowHandle)
-    //{
-    //    return WinApi.GetProp(windowHandle, "Magpie.SrcHWND");
-    //}
-
     /// <summary>
-    /// If Magpie crashes or is killed during the process of scaling a window, the MagpieScalingChangedWindowMessage will not be received.
-    /// Consequently, IsMagpieScaling may not be set to false.
-    /// To ensure Magpie is still running, this method must be used to re-check whether any window is currently being scaled by Magpie.
+    /// Reads the latest complete state and checks that Magpie has not exited without sending a stop message.
     /// </summary>
-    private static bool IsMagpieReallyScaling()
+    public static MagpieInfo? GetMagpieInfo()
     {
-        s_magpieWindowHandle = GetMagpieWindowHandle();
-        return s_magpieWindowHandle is not 0;
+        MagpieInfo? info = Volatile.Read(ref s_magpieInfo);
+        return info is not null && GetMagpieWindowHandle() == info.WindowHandle ? info : null;
     }
 
     private static nint GetMagpieWindowHandle()
@@ -108,22 +73,22 @@ internal static class MagpieUtils
         return WinApi.FindWindow("Window_Magpie_967EB565-6F73-4E94-AE53-00CC42592A22");
     }
 
-    public static Point GetMousePosition(Point mousePosition)
+    public static Point GetMousePosition(Point mousePosition, MagpieInfo? info)
     {
-        if (!IsMagpieScaling() || !MagpieWindowRect.Contains(mousePosition))
+        if (info is null || !info.WindowRect.Contains(mousePosition))
         {
             return mousePosition;
         }
 
-        Point virtualMousePosition = new(float.ConvertToIntegerNative<int>(s_sourceWindowRect.X + ((mousePosition.X - MagpieWindowRect.X) / s_scaleFactorX)),
-            float.ConvertToIntegerNative<int>(s_sourceWindowRect.Y + ((mousePosition.Y - MagpieWindowRect.Y) / s_scaleFactorY)));
+        Point virtualMousePosition = new(float.ConvertToIntegerNative<int>(info.SourceWindowRect.X + ((mousePosition.X - info.WindowRect.X) / info.ScaleFactorX)),
+            float.ConvertToIntegerNative<int>(info.SourceWindowRect.Y + ((mousePosition.Y - info.WindowRect.Y) / info.ScaleFactorY)));
 
-        return !s_sourceWindowRect.Contains(virtualMousePosition) || WinApi.GetWindowHandleFromPoint(mousePosition) != s_magpieWindowHandle
+        return !info.SourceWindowRect.Contains(virtualMousePosition) || WinApi.GetWindowHandleFromPoint(mousePosition) != info.WindowHandle
             ? mousePosition
             : virtualMousePosition;
     }
 
-    public static bool IsMouseDirectlyOver(Point rawMousePosition, Point modifiedMousePosition, nint windowHandle)
+    public static bool IsMouseDirectlyOver(Point rawMousePosition, Point modifiedMousePosition, nint windowHandle, MagpieInfo? info)
     {
         if (WinApi.GetTopmostWindow() == windowHandle)
         {
@@ -131,27 +96,36 @@ internal static class MagpieUtils
         }
 
         nint windowHandleAtPoint = WinApi.GetWindowHandleFromPoint(rawMousePosition);
+        nint magpieWindowHandle = info?.WindowHandle ?? 0;
         return windowHandleAtPoint is not 0
                 && (rawMousePosition == modifiedMousePosition
                     ? windowHandleAtPoint == windowHandle
-                    : windowHandleAtPoint == s_magpieWindowHandle || WinApi.GetWindowHandleFromPoint(modifiedMousePosition) != s_magpieWindowHandle);
+                    : windowHandleAtPoint == magpieWindowHandle || WinApi.GetWindowHandleFromPoint(modifiedMousePosition) != magpieWindowHandle);
     }
 
     public static void SetMagpieInfo(nint wParam, nint lParam)
     {
         if (wParam is 0)
         {
-            s_isMagpieScaling = lParam is 1;
+            if (lParam is 0)
+            {
+                Volatile.Write(ref s_magpieInfo, null);
+            }
         }
         else if (wParam is 1 or 2)
         {
-            s_isMagpieScaling = true;
-            SetMagpieInfo(wParam is 1 ? lParam : s_magpieWindowHandle);
+            SetMagpieInfo(wParam is 1 ? lParam : Volatile.Read(ref s_magpieInfo)?.WindowHandle ?? 0);
         }
     }
 
     private static void SetMagpieInfo(nint magpieWindowHandle)
     {
+        if (magpieWindowHandle is 0)
+        {
+            Volatile.Write(ref s_magpieInfo, null);
+            return;
+        }
+
         int magpieWindowTopEdgePosition = GetMagpieWindowTopEdgePositionFromMagpie(magpieWindowHandle);
         int magpieWindowBottomEdgePosition = GetMagpieWindowBottomEdgePositionFromMagpie(magpieWindowHandle);
         int magpieWindowLeftEdgePosition = GetMagpieWindowLeftEdgePositionFromMagpie(magpieWindowHandle);
@@ -159,12 +133,13 @@ internal static class MagpieUtils
         int magpieWindowWidth = magpieWindowRightEdgePosition - magpieWindowLeftEdgePosition;
         int magpieWindowHeight = magpieWindowBottomEdgePosition - magpieWindowTopEdgePosition;
 
-        if (magpieWindowWidth is 0 || magpieWindowHeight is 0)
+        if (magpieWindowWidth <= 0 || magpieWindowHeight <= 0)
         {
+            Volatile.Write(ref s_magpieInfo, null);
             return;
         }
 
-        MagpieWindowRect = new Rectangle(magpieWindowLeftEdgePosition, magpieWindowTopEdgePosition, magpieWindowWidth, magpieWindowHeight);
+        Rectangle magpieWindowRect = new(magpieWindowLeftEdgePosition, magpieWindowTopEdgePosition, magpieWindowWidth, magpieWindowHeight);
 
         int sourceWindowLeftEdgePosition = GetSourceWindowLeftEdgePositionFromMagpie(magpieWindowHandle);
         int sourceWindowTopEdgePosition = GetSourceWindowTopEdgePositionFromMagpie(magpieWindowHandle);
@@ -172,10 +147,14 @@ internal static class MagpieUtils
         int sourceWindowBottomEdgePosition = GetSourceWindowBottomEdgePositionFromMagpie(magpieWindowHandle);
         int sourceWindowWidth = sourceWindowRightEdgePosition - sourceWindowLeftEdgePosition;
         int sourceWindowHeight = sourceWindowBottomEdgePosition - sourceWindowTopEdgePosition;
-        s_sourceWindowRect = new Rectangle(sourceWindowLeftEdgePosition, sourceWindowTopEdgePosition, sourceWindowWidth, sourceWindowHeight);
+        if (sourceWindowWidth <= 0 || sourceWindowHeight <= 0)
+        {
+            Volatile.Write(ref s_magpieInfo, null);
+            return;
+        }
 
-        s_scaleFactorX = (float)magpieWindowWidth / sourceWindowWidth;
-        s_scaleFactorY = (float)magpieWindowHeight / sourceWindowHeight;
-        // SourceWindowHandle = GetSourceWindowHande(lParam);
+        Rectangle sourceWindowRect = new(sourceWindowLeftEdgePosition, sourceWindowTopEdgePosition, sourceWindowWidth, sourceWindowHeight);
+        MagpieInfo info = new(magpieWindowHandle, sourceWindowRect, magpieWindowRect, (float)magpieWindowWidth / sourceWindowWidth, (float)magpieWindowHeight / sourceWindowHeight);
+        Volatile.Write(ref s_magpieInfo, info);
     }
 }

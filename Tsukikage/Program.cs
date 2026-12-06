@@ -57,6 +57,11 @@ internal static class Program
 
         Console.WriteLine(ConfigManager.CurrentConfigString());
 
+        WindowHandle = WinApi.CreateHiddenWindow();
+        MagpieUtils.RegisterToMagpieScalingChangedMessage(WindowHandle);
+        MagpieUtils.Init();
+        WinApi.RegisterForRawMouseInput(WindowHandle);
+
         s_webSocketClientConnection = new WebSocketClientConnection(ConfigManager.OcrJsonInputWebSocketAddress);
         s_webSocketClientConnection.Connect(false);
 
@@ -65,11 +70,6 @@ internal static class Program
             s_textHookerWebSocketConnection = new WebSocketClientConnection(ConfigManager.TextHookerWebSocketAddress);
             s_textHookerWebSocketConnection.Connect(true);
         }
-
-        WindowHandle = WinApi.CreateHiddenWindow();
-        WinApi.RegisterForRawMouseInput(WindowHandle);
-        MagpieUtils.RegisterToMagpieScalingChangedMessage(WindowHandle);
-        MagpieUtils.Init();
 
         WinApi.RunMessageLoop();
     }

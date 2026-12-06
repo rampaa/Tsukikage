@@ -411,12 +411,13 @@ internal static class OcrUtils
         }
 
         Rectangle imageProperties = ocrResult.ImageProperties;
-        Point mousePosition = MagpieUtils.GetMousePosition(rawMousePosition);
+        MagpieInfo? magpieInfo = MagpieUtils.GetMagpieInfo();
+        Point mousePosition = MagpieUtils.GetMousePosition(rawMousePosition, magpieInfo);
         if (imageProperties.Contains(mousePosition))
         {
             if (ocrResult.WindowHandle is not 0)
             {
-                if (!MagpieUtils.IsMouseDirectlyOver(rawMousePosition, mousePosition, ocrResult.WindowHandle))
+                if (!MagpieUtils.IsMouseDirectlyOver(rawMousePosition, mousePosition, ocrResult.WindowHandle, magpieInfo))
                 {
                     SendEmptyString();
 
