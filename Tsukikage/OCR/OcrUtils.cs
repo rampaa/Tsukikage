@@ -1,3 +1,4 @@
+using System.ComponentModel;
 using System.Diagnostics;
 using System.Globalization;
 using System.Text;
@@ -380,7 +381,26 @@ internal static class OcrUtils
                 s_ocredWindowHandle = ocredWindowHandle;
                 Process? ocredWindowProcess = WinApi.GetProcessByWindowHandle(s_ocredWindowHandle);
                 s_ocredProcess = ocredWindowProcess;
-                ocredWindowProcess?.Exited += OcredWindowProcess_Exited;
+                if (ocredWindowProcess is not null)
+                {
+                    try
+                    {
+                        ocredWindowProcess.Exited += OcredWindowProcess_Exited;
+                        ocredWindowProcess.EnableRaisingEvents = true;
+                        if (ocredWindowProcess.HasExited)
+                        {
+                            HandleOcredWindowProcessExit();
+                            return null;
+                        }
+                    }
+                    catch (Exception ex)
+                    {
+                        Debug.WriteLine($"Cannot monitor the OCR window process: {ex.Message}");
+                        s_ocredProcess = null;
+                        ocredWindowProcess.Exited -= OcredWindowProcess_Exited;
+                        ocredWindowProcess.Dispose();
+                    }
+                }
             }
             else if (s_ocredWindowHandle is not 0)
             {
@@ -613,8 +633,7 @@ internal static class OcrUtils
         }
         else // if (ConfigManager.OutputIpcMethod is OutputIpcMethod.Clipboard)
         {
-            WinApi.SetClipboardText(output);
-            return true;
+            return WinApi.SetClipboardText(output);
         }
     }
 

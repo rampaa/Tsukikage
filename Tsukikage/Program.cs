@@ -11,7 +11,7 @@ namespace Tsukikage;
 
 internal static class Program
 {
-    private static nint WindowHandle { get; set; }
+    internal static nint WindowHandle { get; private set; }
     private static WebSocketClientConnection? s_webSocketClientConnection;
     private static WebSocketClientConnection? s_textHookerWebSocketConnection;
     private static readonly AtomicBool s_cleanupStarted = new(false);
@@ -72,6 +72,7 @@ internal static class Program
         }
 
         WinApi.RunMessageLoop();
+        await CleanupAsync().ConfigureAwait(false);
     }
 
     private static void LogUnhandledException(object sender, UnhandledExceptionEventArgs args)

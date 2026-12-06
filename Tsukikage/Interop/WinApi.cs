@@ -1,6 +1,7 @@
 using System.ComponentModel;
 using System.Diagnostics;
 using System.Runtime.InteropServices;
+using Microsoft.Win32.SafeHandles;
 using Tsukikage.OCR;
 using static Tsukikage.Interop.WinApi.NativeMethods;
 
@@ -246,7 +247,7 @@ internal static partial class WinApi
 
         [LibraryImport(User32, EntryPoint = "GetClipboardSequenceNumber")]
         [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
-        internal static partial ulong GetClipboardSequenceNumber();
+        internal static partial uint GetClipboardSequenceNumber();
 
         [LibraryImport(User32, EntryPoint = "SetWindowsHookExW", SetLastError = true)]
         [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
@@ -290,7 +291,7 @@ internal static partial class WinApi
 
         [LibraryImport(Kernel32, EntryPoint = "OpenEventW", SetLastError = true)]
         [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
-        public static partial nint OpenEventW(uint dwDesiredAccess, [MarshalAs(UnmanagedType.Bool)] bool bInheritHandle, [MarshalAs(UnmanagedType.LPWStr)] string lpName);
+        public static partial SafeWaitHandle OpenEventW(uint dwDesiredAccess, [MarshalAs(UnmanagedType.Bool)] bool bInheritHandle, [MarshalAs(UnmanagedType.LPWStr)] string lpName);
 
         [LibraryImport(User32, EntryPoint = "CallNextHookEx", SetLastError = true)]
         [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
@@ -428,68 +429,68 @@ internal static partial class WinApi
         }
     }
 
-    public static void SetClipboardText(string text)
+    public static unsafe bool SetClipboardText(string text)
     {
-        nuint byteCount = (nuint)((text.Length + 1) * sizeof(char));
-        char[] chars = text.ToCharArray();
-
-        const int sleepDuration = 10;
-        while (true)
+        nuint byteCount = ((nuint)text.Length + 1) * sizeof(char);
+        nint hMem = GlobalAlloc(GMEM_MOVEABLE, byteCount);
+        if (hMem is 0)
         {
-            nint hMem = GlobalAlloc(GMEM_MOVEABLE, byteCount);
-            if (hMem is 0)
+            return false;
+        }
+
+        try
+        {
+            nint ptr = GlobalLock(hMem);
+            if (ptr is 0)
             {
-                Thread.Sleep(sleepDuration);
-                continue;
+                return false;
             }
 
-            try
+            Span<char> destination = new((void*)ptr, text.Length + 1);
+            text.AsSpan().CopyTo(destination);
+            destination[^1] = '\0';
+
+            bool globalUnlockSucceeded = GlobalUnlock(hMem);
+            if (!globalUnlockSucceeded && Marshal.GetLastWin32Error() is not 0)
             {
-                nint ptr = GlobalLock(hMem);
-                if (ptr is 0)
+                return false;
+            }
+
+            const int sleepDuration = 10;
+            const int maxAttempts = 10;
+            for (int attempt = 0; attempt < maxAttempts; attempt++)
+            {
+                if (attempt > 0)
                 {
                     Thread.Sleep(sleepDuration);
-                    continue;
                 }
 
-                Marshal.Copy(chars, 0, ptr, chars.Length);
-                Marshal.WriteInt16(ptr, chars.Length * sizeof(char), 0);
-
-                bool globalUnlockSucceeded = GlobalUnlock(hMem);
-                if ((!globalUnlockSucceeded && Marshal.GetLastWin32Error() is not 0) || !OpenClipboard(0))
+                if (!OpenClipboard(Program.WindowHandle))
                 {
-                    Thread.Sleep(sleepDuration);
                     continue;
                 }
 
                 try
                 {
-                    if (!EmptyClipboard())
+                    if (EmptyClipboard() && SetClipboardData(CF_UNICODETEXT, hMem) is not 0)
                     {
-                        Thread.Sleep(sleepDuration);
-                        continue;
+                        hMem = 0;
+                        return true;
                     }
-
-                    if (SetClipboardData(CF_UNICODETEXT, hMem) is 0)
-                    {
-                        Thread.Sleep(sleepDuration);
-                        continue;
-                    }
-
-                    hMem = 0;
-                    return;
                 }
                 finally
                 {
                     _ = CloseClipboard();
                 }
             }
-            finally
+
+            return false;
+        }
+        finally
+        {
+            if (hMem is not 0)
             {
-                if (hMem is not 0)
-                {
-                    _ = GlobalFree(hMem);
-                }
+                _ = GlobalFree(hMem);
             }
         }
     }
@@ -504,7 +505,8 @@ internal static partial class WinApi
 
     public static bool IsEventStopped(string eventName)
     {
-        return OpenEventW(SYNCHRONIZE, false, eventName) is 0;
+        using SafeWaitHandle handle = OpenEventW(SYNCHRONIZE, false, eventName);
+        return handle.IsInvalid;
     }
 
     public static Process? GetProcessByWindowHandle(nint windowHandle)
@@ -517,9 +519,7 @@ internal static partial class WinApi
 
         try
         {
-            Process process = Process.GetProcessById((int)pid);
-            process.EnableRaisingEvents = true;
-            return process;
+            return Process.GetProcessById((int)pid);
         }
         catch (ArgumentException)
         {
@@ -539,10 +539,17 @@ internal static partial class WinApi
 
     public static void RunMessageLoop()
     {
-        while (GetMessage(out MSG msg, 0, 0, 0) > 0)
+        int result;
+        while ((result = GetMessage(out MSG msg, 0, 0, 0)) > 0)
         {
             _ = TranslateMessage(ref msg);
             _ = DispatchMessage(ref msg);
+        }
+
+        if (result is -1)
+        {
+            int error = Marshal.GetLastWin32Error();
+            Console.Error.WriteLine($"GetMessage failed with Win32 error {error}.");
         }
     }
 }
