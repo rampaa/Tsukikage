@@ -4,6 +4,19 @@ namespace Tsukikage.Tests;
 
 file sealed class TextCorrectionUtilsTests
 {
+    [Test]
+    public void IdenticalLongTextsDoNotNeedAnAlignmentTable()
+    {
+        string text = new('愛', 50000);
+        bool success = TextCorrectionUtils.TryReplaceOcrTextWithTextHookerText(text, text, out string? result);
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(success, Is.True);
+            Assert.That(result, Is.SameAs(text));
+        }
+    }
+
     [TestCase("愛の証", "愛の証", "愛の証")]
     [TestCase("愛の証", "愛の振", "愛の証")]
     [TestCase("愛の証", "愛　の　振", "愛　の　証")]

@@ -38,4 +38,15 @@ internal static class ExtensionMethods
 
         return count;
     }
+
+    public static int GetGraphemeCharIndex(this ReadOnlySpan<char> text, int graphemeIndex)
+    {
+        int charIndex = 0;
+        for (int i = 0; i < graphemeIndex; i++)
+        {
+            charIndex += StringInfo.GetNextTextElementLength(text[charIndex..]);
+        }
+
+        return charIndex;
+    }
 }

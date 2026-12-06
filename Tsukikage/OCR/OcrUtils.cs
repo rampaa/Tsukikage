@@ -2,195 +2,239 @@ using System.Diagnostics;
 using System.Globalization;
 using System.Text;
 using System.Text.Json;
-using System.Timers;
 using Tsukikage.Interop;
 using Tsukikage.OCR.OwOCR;
 using Tsukikage.OCR.Tsukikage;
 using Tsukikage.Utilities;
+using Tsukikage.Utilities.Bool;
 using Tsukikage.Utilities.Json;
 using Tsukikage.Websocket;
-using Timer = System.Timers.Timer;
 
 namespace Tsukikage.OCR;
 
 internal static class OcrUtils
 {
-    public static OcrResult? OcrResult { get; set; }
+    public static OcrResult? OcrResult
+    {
+        get => Volatile.Read(ref field);
+        set
+        {
+            lock (s_outputDelayLock)
+            {
+                Volatile.Write(ref field, value);
+                if (value is null)
+                {
+                    CancelPendingOutput();
+                }
+                else if (s_lastOutputText is not null)
+                {
+                    MouseMoveWorker.Signal();
+                }
+            }
+        }
+    }
 
     private static readonly LinkedList<string> s_textHookerTextBacklog = [];
+    private static readonly Lock s_inputLock = new();
 
-    private static bool s_mouseWasOverWordBoundingBox; // = false
+    private static readonly AtomicBool s_mouseWasOverWordBoundingBox = new(false);
 
     private static bool s_textHookerTextChanged; // = false
     private static bool s_ocrTextChanged; // = false
 
     private static string? s_lastOutputText;
+    private static OcrResult? s_pendingOcrResult;
+    private static long s_outputDelayStartedTimestamp;
+    private static readonly Lock s_outputDelayLock = new();
 
     private static int s_ocredWindowHandle;
     private static Process? s_ocredProcess;
 
-    private static readonly Timer s_outputDelayTimer = new()
-    {
-        AutoReset = false,
-        Enabled = false
-    };
-
-    static OcrUtils()
-    {
-        s_outputDelayTimer.Elapsed += OutputDelayTimer_Elapsed;
-    }
+    private static readonly Timer s_outputDelayTimer = new(OutputDelayTimerElapsed, null, Timeout.Infinite, Timeout.Infinite);
 
     public static void ProcessWebSocketText(string text, bool isTextFromTextHooker)
     {
-        OcrResult? ocrResult;
-        LinkedListNode<string>? textHookerTextNode;
-        if (!isTextFromTextHooker)
+        lock (s_inputLock)
         {
-            ocrResult = text.Length is not 0
-                ? GetOcrResultFromJson(text)
-                : null;
+            OcrResult? ocrResult;
+            LinkedListNode<string>? textHookerTextNode;
+            if (!isTextFromTextHooker)
+            {
+                ocrResult = text.Length is not 0
+                    ? GetOcrResultFromJson(text)
+                    : null;
 
-            OcrResult = ocrResult;
-            if (ocrResult is null)
-            {
-                s_outputDelayTimer.Enabled = false;
-            }
-            else if (ConfigManager.SendOcrLinesOnReceive && ConfigManager.OutputType is OutputPayload.GraphemeInfo)
-            {
-                foreach (Paragraph paragraph in ocrResult.Paragraphs)
+                if (ocrResult is null)
                 {
-                    foreach (Line line in paragraph.Lines)
+                    HandleOcredWindowProcessExit();
+                }
+                else
+                {
+                    OcrResult = ocrResult;
+                    if (ConfigManager.SendOcrLinesOnReceive && ConfigManager.OutputType is OutputPayload.GraphemeInfo)
                     {
-                        GraphemeInfo graphemeInfo = new(-1, line.Text, line.WritingDirection is WritingDirection.TopToBottomRightToLeft);
-                        SendOutput(JsonSerializer.Serialize(graphemeInfo, OcrResultJsonContext.Default.GraphemeInfo));
+                        foreach (Paragraph paragraph in ocrResult.Paragraphs)
+                        {
+                            foreach (Line line in paragraph.Lines)
+                            {
+                                GraphemeInfo graphemeInfo = new(-1, line.Text, line.WritingDirection is WritingDirection.TopToBottomRightToLeft);
+                                _ = SendOutput(JsonSerializer.Serialize(graphemeInfo, OcrResultJsonContext.Default.GraphemeInfo));
+                            }
+                        }
                     }
                 }
-            }
 
-            textHookerTextNode = s_textHookerTextBacklog.First;
-            s_ocrTextChanged = true;
-        }
-        else
-        {
-            string trimmedText = text.Trim();
-            if (trimmedText.Length > 0)
-            {
-                string normalizedTextHookerText = trimmedText.IsNormalized(NormalizationForm.FormC)
-                    ? trimmedText
-                    : trimmedText.Normalize(NormalizationForm.FormC);
-
-                if (s_textHookerTextBacklog.Count is 10)
-                {
-                    s_textHookerTextBacklog.RemoveLast();
-                }
-
-                textHookerTextNode = s_textHookerTextBacklog.AddFirst(normalizedTextHookerText);
-                s_textHookerTextChanged = true;
+                textHookerTextNode = s_textHookerTextBacklog.First;
+                s_ocrTextChanged = true;
             }
             else
             {
-                textHookerTextNode = null;
-            }
-
-            ocrResult = OcrResult;
-        }
-
-        if (textHookerTextNode is null || ocrResult is null)
-        {
-            return;
-        }
-
-        if (!s_ocrTextChanged || !s_textHookerTextChanged)
-        {
-            return;
-        }
-
-        int maxParagraphTextLength = 0;
-        int minParagraphTextLength = int.MaxValue;
-
-        Debug.Assert(ocrResult.Paragraphs.Length > 0);
-        foreach (Paragraph paragraph in ocrResult.Paragraphs)
-        {
-            int paragraphTextLength = paragraph.Text.Length;
-            if (paragraphTextLength > maxParagraphTextLength)
-            {
-                maxParagraphTextLength = paragraphTextLength;
-            }
-            if (paragraphTextLength < minParagraphTextLength)
-            {
-                minParagraphTextLength = paragraphTextLength;
-            }
-        }
-
-        string textHookerText = "";
-        while (textHookerTextNode is not null)
-        {
-            textHookerText = textHookerTextNode.Value + textHookerText;
-            int textHookerTextLength = textHookerText.Length;
-            if (textHookerTextLength / 2f > maxParagraphTextLength
-                || minParagraphTextLength / 2f > textHookerTextLength)
-            {
-                break;
-            }
-
-            Paragraph[] paragraphs = ocrResult.Paragraphs;
-            foreach (Paragraph paragraph in paragraphs)
-            {
-                string paragraphText = paragraph.Text;
-                int paragraphTextLength = paragraphText.Length;
-                if (textHookerTextLength / 3f > paragraphTextLength
-                    || paragraphTextLength / 3f > textHookerTextLength)
+                string trimmedText = text.Trim();
+                if (trimmedText.Length > 0)
                 {
+                    string normalizedTextHookerText = trimmedText.IsNormalized(NormalizationForm.FormC)
+                        ? trimmedText
+                        : trimmedText.Normalize(NormalizationForm.FormC);
+
+                    if (s_textHookerTextBacklog.Count is 10)
+                    {
+                        s_textHookerTextBacklog.RemoveLast();
+                    }
+
+                    textHookerTextNode = s_textHookerTextBacklog.AddFirst(normalizedTextHookerText);
+                    s_textHookerTextChanged = true;
+                }
+                else
+                {
+                    textHookerTextNode = null;
+                }
+
+                ocrResult = OcrResult;
+            }
+
+            if (textHookerTextNode is null || ocrResult is null)
+            {
+                return;
+            }
+
+            if (!s_ocrTextChanged || !s_textHookerTextChanged)
+            {
+                return;
+            }
+
+            int maxParagraphTextLength = 0;
+            int minParagraphTextLength = int.MaxValue;
+
+            foreach (Paragraph paragraph in ocrResult.Paragraphs)
+            {
+                int paragraphTextLength = paragraph.Text.Length;
+                if (paragraphTextLength > maxParagraphTextLength)
+                {
+                    maxParagraphTextLength = paragraphTextLength;
+                }
+                if (paragraphTextLength < minParagraphTextLength)
+                {
+                    minParagraphTextLength = paragraphTextLength;
+                }
+            }
+
+            string textHookerText = "";
+            while (textHookerTextNode is not null)
+            {
+                textHookerText = textHookerTextNode.Value + textHookerText;
+                int textHookerTextLength = textHookerText.Length;
+                if (textHookerTextLength / 2f > maxParagraphTextLength)
+                {
+                    break;
+                }
+
+                if (minParagraphTextLength / 2f > textHookerTextLength)
+                {
+                    textHookerTextNode = textHookerTextNode.Next;
                     continue;
                 }
 
-                if (paragraphText == textHookerText)
+                Paragraph[] paragraphs = ocrResult.Paragraphs;
+                for (int paragraphIndex = 0; paragraphIndex < paragraphs.Length; paragraphIndex++)
                 {
-                    while (textHookerTextNode.Previous is not null)
+                    Paragraph paragraph = paragraphs[paragraphIndex];
+                    string paragraphText = paragraph.Text;
+                    int paragraphTextLength = paragraphText.Length;
+                    if (textHookerTextLength / 3f > paragraphTextLength
+                        || paragraphTextLength / 3f > textHookerTextLength)
                     {
-                        s_textHookerTextBacklog.Remove(textHookerTextNode.Previous);
+                        continue;
                     }
 
-                    s_textHookerTextChanged = false;
-                    s_ocrTextChanged = false;
-
-                    Console.WriteLine("OCR text is the same as TextHooker text.");
-                    return;
-                }
-
-                if (TextCorrectionUtils.TryReplaceOcrTextWithTextHookerText(textHookerText, paragraphText, out string? resultText))
-                {
-                    Console.WriteLine("Replaced OCR text with TextHooker text.");
-                    Console.WriteLine($"OCR text:\n{paragraphText}");
-                    Console.WriteLine($"Text hooker text:\n{resultText}\n");
-
-                    paragraph.Text = resultText;
-                    RebuildOcrResult(paragraph);
-
-                    while (textHookerTextNode.Previous is not null)
+                    if (paragraphText == textHookerText)
                     {
-                        s_textHookerTextBacklog.Remove(textHookerTextNode.Previous);
+                        while (textHookerTextNode.Previous is not null)
+                        {
+                            s_textHookerTextBacklog.Remove(textHookerTextNode.Previous);
+                        }
+
+                        s_textHookerTextChanged = false;
+                        s_ocrTextChanged = false;
+
+                        Console.WriteLine("OCR text is the same as TextHooker text.");
+                        return;
                     }
 
-                    s_textHookerTextChanged = false;
-                    s_ocrTextChanged = false;
+                    if (TextCorrectionUtils.TryReplaceOcrTextWithTextHookerText(textHookerText, paragraphText, out string? resultText))
+                    {
+                        Console.WriteLine("Replaced OCR text with TextHooker text.");
+                        Console.WriteLine($"OCR text:\n{paragraphText}");
+                        Console.WriteLine($"Text hooker text:\n{resultText}\n");
 
-                    return;
+                        Paragraph correctedParagraph = CloneParagraph(paragraph);
+                        correctedParagraph.Text = resultText;
+                        RebuildOcrResult(correctedParagraph);
+
+                        Paragraph[] correctedParagraphs = (Paragraph[])ocrResult.Paragraphs.Clone();
+                        correctedParagraphs[paragraphIndex] = correctedParagraph;
+                        OcrResult correctedOcrResult = new(ocrResult.ImageProperties, ocrResult.WindowHandle, correctedParagraphs);
+
+                        OcrResult = correctedOcrResult;
+
+                        while (textHookerTextNode.Previous is not null)
+                        {
+                            s_textHookerTextBacklog.Remove(textHookerTextNode.Previous);
+                        }
+
+                        s_textHookerTextChanged = false;
+                        s_ocrTextChanged = false;
+
+                        return;
+                    }
                 }
+
+                textHookerTextNode = textHookerTextNode.Next;
             }
 
-            textHookerTextNode = textHookerTextNode.Next;
-        }
-
-        if (s_textHookerTextBacklog.First is not null && !s_mouseWasOverWordBoundingBox)
-        {
-            Console.WriteLine($"Failed to replace OCR text with TextHooker text.\nCurrent text hooker text:\n{s_textHookerTextBacklog.First.Value}\n");
+            if (s_textHookerTextBacklog.First is not null && !s_mouseWasOverWordBoundingBox.Read())
+            {
+                Console.WriteLine($"Failed to replace OCR text with TextHooker text.\nCurrent text hooker text:\n{s_textHookerTextBacklog.First.Value}\n");
+            }
         }
     }
 
     private static void OcredWindowProcess_Exited(object? sender, EventArgs e)
     {
-        HandleOcredWindowProcessExit();
+        lock (s_inputLock)
+        {
+            if (ReferenceEquals(sender, s_ocredProcess))
+            {
+                HandleOcredWindowProcessExit();
+            }
+        }
+    }
+
+    public static void ClearOcrResult()
+    {
+        lock (s_inputLock)
+        {
+            HandleOcredWindowProcessExit();
+        }
     }
 
     private static void HandleOcredWindowProcessExit()
@@ -275,13 +319,44 @@ internal static class OcrUtils
         Debug.Assert(currentIndex == newParagraphText.Length);
     }
 
+    private static Paragraph CloneParagraph(Paragraph sourceParagraph)
+    {
+        Line[] lines = new Line[sourceParagraph.Lines.Length];
+        for (int lineIndex = 0; lineIndex < lines.Length; lineIndex++)
+        {
+            Line sourceLine = sourceParagraph.Lines[lineIndex];
+            Word[] words = new Word[sourceLine.Words.Length];
+            for (int wordIndex = 0; wordIndex < words.Length; wordIndex++)
+            {
+                Word sourceWord = sourceLine.Words[wordIndex];
+                Grapheme[]? graphemes = null;
+                if (sourceWord.Graphemes is not null)
+                {
+                    graphemes = new Grapheme[sourceWord.Graphemes.Length];
+                    for (int graphemeIndex = 0; graphemeIndex < graphemes.Length; graphemeIndex++)
+                    {
+                        Grapheme sourceGrapheme = sourceWord.Graphemes[graphemeIndex];
+                        graphemes[graphemeIndex] = new Grapheme(sourceGrapheme.Text, sourceGrapheme.BoundingBox, sourceGrapheme.GraphemeCount, sourceGrapheme.SeparatorGraphemeCount, sourceGrapheme.SeparatorCharLength);
+                    }
+                }
+
+                words[wordIndex] = new Word(sourceWord.Text, sourceWord.BoundingBox, graphemes, sourceWord.GraphemeCount, sourceWord.SeparatorGraphemeCount, sourceWord.SeparatorCharLength);
+            }
+
+            lines[lineIndex] = new Line(sourceLine.BoundingBox, words, sourceLine.Text, sourceLine.WritingDirection);
+        }
+
+        return new Paragraph(sourceParagraph.BoundingBox, lines)
+        {
+            Text = sourceParagraph.Text
+        };
+    }
+
     private static OcrResult? GetOcrResultFromJson(string text)
     {
         try
         {
-            OwocrOcrResult? owocrOcrResult = text[0] is '{'
-                ? JsonSerializer.Deserialize(text, OcrResultJsonContext.Default.OwocrOcrResult)
-                : null;
+            OwocrOcrResult? owocrOcrResult = JsonSerializer.Deserialize(text, OcrResultJsonContext.Default.OwocrOcrResult);
 
             OcrResult? ocrResult = owocrOcrResult?.ToOcrResult();
             if (ocrResult is null)
@@ -337,17 +412,13 @@ internal static class OcrUtils
 
         Rectangle imageProperties = ocrResult.ImageProperties;
         Point mousePosition = MagpieUtils.GetMousePosition(rawMousePosition);
-        bool mouseIsNotOverAnyLines = true;
         if (imageProperties.Contains(mousePosition))
         {
             if (ocrResult.WindowHandle is not 0)
             {
                 if (!MagpieUtils.IsMouseDirectlyOver(rawMousePosition, mousePosition, ocrResult.WindowHandle))
                 {
-                    if (s_mouseWasOverWordBoundingBox)
-                    {
-                        SendEmptyString();
-                    }
+                    SendEmptyString();
 
                     return;
                 }
@@ -369,7 +440,6 @@ internal static class OcrUtils
                         continue;
                     }
 
-                    mouseIsNotOverAnyLines = false;
                     Word[] words = line.Words;
                     for (int wordIndex = 0; wordIndex < words.Length; wordIndex++)
                     {
@@ -425,13 +495,7 @@ internal static class OcrUtils
                                     {
                                         int graphemeIndex = word.GetGraphemeIndexFromPosition(mousePosition, graphemeCount, line.WritingDirection);
 
-                                        int charOffsetWithinWord = 0;
-                                        for (int i = 0; i < graphemeIndex; i++)
-                                        {
-                                            charOffsetWithinWord += StringInfo.GetNextTextElementLength(word.Text.AsSpan(charOffsetWithinWord));
-                                        }
-
-                                        charStartIndex += charOffsetWithinWord;
+                                        charStartIndex += word.Text.AsSpan().GetGraphemeCharIndex(graphemeIndex);
                                     }
                                 }
                             }
@@ -484,32 +548,43 @@ internal static class OcrUtils
                                     if (graphemeCount > 1)
                                     {
                                         int graphemeIndex = word.GetGraphemeIndexFromPosition(mousePosition, graphemeCount, line.WritingDirection);
-                                        output = StringInfo.GetNextTextElement(word.Text, graphemeIndex);
+                                        int charIndex = word.Text.AsSpan().GetGraphemeCharIndex(graphemeIndex);
+                                        output = StringInfo.GetNextTextElement(word.Text, charIndex);
                                     }
                                 }
                             }
                         }
 
-                        if (ConfigManager.OutputDelayInMilliseconds is 0)
+                        lock (s_outputDelayLock)
                         {
-                            SendOutput(output);
-                            s_mouseWasOverWordBoundingBox = true;
-                        }
-                        else
-                        {
-                            if (s_outputDelayTimer.Enabled)
+                            if (!ReferenceEquals(OcrResult, ocrResult))
                             {
-                                if (s_lastOutputText != output)
+                                return;
+                            }
+
+                            if (ConfigManager.OutputDelayInMilliseconds is 0)
+                            {
+                                if (SendOutput(output))
                                 {
-                                    s_lastOutputText = output;
-                                    s_outputDelayTimer.Interval = ConfigManager.OutputDelayInMilliseconds;
-                                    s_outputDelayTimer.Enabled = true;
+                                    s_mouseWasOverWordBoundingBox.SetTrue();
                                 }
                             }
                             else
                             {
-                                s_outputDelayTimer.Interval = ConfigManager.OutputDelayInMilliseconds;
-                                s_outputDelayTimer.Enabled = true;
+                                bool outputChanged = s_lastOutputText != output;
+                                bool resultChanged = !ReferenceEquals(s_pendingOcrResult, ocrResult);
+                                if (outputChanged)
+                                {
+                                    s_lastOutputText = output;
+                                    s_outputDelayStartedTimestamp = Stopwatch.GetTimestamp();
+                                }
+
+                                s_pendingOcrResult = ocrResult;
+                                if (outputChanged || resultChanged)
+                                {
+                                    double remainingMilliseconds = ConfigManager.OutputDelayInMilliseconds - Stopwatch.GetElapsedTime(s_outputDelayStartedTimestamp).TotalMilliseconds;
+                                    _ = s_outputDelayTimer.Change(TimeSpan.FromMilliseconds(Math.Max(1, remainingMilliseconds)), Timeout.InfiniteTimeSpan);
+                                }
                             }
                         }
 
@@ -519,38 +594,81 @@ internal static class OcrUtils
             }
         }
 
-        if (mouseIsNotOverAnyLines && s_mouseWasOverWordBoundingBox)
+        lock (s_outputDelayLock)
         {
-            SendEmptyString();
+            if (ReferenceEquals(OcrResult, ocrResult))
+            {
+                SendEmptyString();
+            }
         }
     }
 
-    private static void SendOutput(string output)
+    private static bool SendOutput(string output)
     {
         if (ConfigManager.OutputIpcMethod is OutputIpcMethod.WebSocket)
         {
             WebsocketServerUtils.Broadcast(output);
+            return true;
         }
         else // if (ConfigManager.OutputIpcMethod is OutputIpcMethod.Clipboard)
         {
             WinApi.SetClipboardText(output);
+            return true;
         }
     }
 
-    private static void OutputDelayTimer_Elapsed(object? sender, ElapsedEventArgs e)
+    private static void OutputDelayTimerElapsed(object? state)
     {
-        string? output = s_lastOutputText;
-        if (output is not null)
+        lock (s_outputDelayLock)
         {
-            SendOutput(output);
-            s_mouseWasOverWordBoundingBox = true;
+            string? output = s_lastOutputText;
+            if (output is not null)
+            {
+                if (!ReferenceEquals(s_pendingOcrResult, OcrResult))
+                {
+                    // Re-evaluate the latest queued cursor position against the newest OCR frame.
+                    MouseMoveWorker.Signal();
+                    return;
+                }
+
+                double remainingMilliseconds = ConfigManager.OutputDelayInMilliseconds - Stopwatch.GetElapsedTime(s_outputDelayStartedTimestamp).TotalMilliseconds;
+                if (remainingMilliseconds > 0)
+                {
+                    _ = s_outputDelayTimer.Change(TimeSpan.FromMilliseconds(Math.Max(1, remainingMilliseconds)), Timeout.InfiniteTimeSpan);
+                    return;
+                }
+
+                s_lastOutputText = null;
+                s_pendingOcrResult = null;
+                if (SendOutput(output))
+                {
+                    s_mouseWasOverWordBoundingBox.SetTrue();
+                }
+            }
         }
     }
 
     public static void SendEmptyString()
     {
-        s_mouseWasOverWordBoundingBox = false;
-        s_outputDelayTimer.Enabled = false;
-        SendOutput("");
+        lock (s_outputDelayLock)
+        {
+            bool shouldSendEmpty = s_mouseWasOverWordBoundingBox.TrySetFalse();
+            CancelPendingOutput();
+
+            if (shouldSendEmpty && !SendOutput(""))
+            {
+                s_mouseWasOverWordBoundingBox.SetTrue();
+            }
+        }
+    }
+
+    private static void CancelPendingOutput()
+    {
+        if (s_lastOutputText is not null)
+        {
+            s_lastOutputText = null;
+            s_pendingOcrResult = null;
+            _ = s_outputDelayTimer.Change(Timeout.Infinite, Timeout.Infinite);
+        }
     }
 }

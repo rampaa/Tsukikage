@@ -26,6 +26,11 @@ internal static class MouseMoveWorker
             s_mousePosition = point;
         }
 
+        Signal();
+    }
+
+    public static void Signal()
+    {
         if (s_pending.TrySetTrue())
         {
             _ = s_autoResetEvent.Set();

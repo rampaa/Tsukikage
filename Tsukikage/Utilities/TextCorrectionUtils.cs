@@ -57,6 +57,12 @@ internal static class TextCorrectionUtils
             ? ocrText
             : ocrText.Normalize(NormalizationForm.FormC);
 
+        if (normalizedTextHookerText == normalizedOcrText)
+        {
+            resultText = normalizedOcrText;
+            return true;
+        }
+
         int[] ocrGraphemeBoundaries = ArrayPool<int>.Shared.Rent(normalizedOcrText.Length + 1);
         int[] textHookerGraphemeBoundaries = ArrayPool<int>.Shared.Rent(normalizedTextHookerText.Length + 1);
 
@@ -115,9 +121,8 @@ internal static class TextCorrectionUtils
                     : (textHookerTextContentStartIndex, textHookerTextGraphemeCount - 1);
             }
 
-            int maxCellCount = (ocrTextGraphemeCount + 1) * (textHookerTextGraphemeCount + 1);
-            penaltyTable = ArrayPool<int>.Shared.Rent(maxCellCount);
-            backtraceTable = ArrayPool<AlignmentDirection>.Shared.Rent(maxCellCount);
+            penaltyTable = ArrayPool<int>.Shared.Rent(2 * (textHookerTextGraphemeCount + 1));
+            backtraceTable = ArrayPool<AlignmentDirection>.Shared.Rent((ocrTextGraphemeCount + 1) * (textHookerTextGraphemeCount + 1));
 
             int maxChars = normalizedOcrText.Length + normalizedTextHookerText.Length;
             bestResultBuffer = ArrayPool<char>.Shared.Rent(maxChars);
@@ -137,16 +142,19 @@ internal static class TextCorrectionUtils
             {
                 int textHookerTextLength = textHookerTexEndIndex - textHookerTextStartIndex + 1;
                 int tableRowStride = textHookerTextLength + 1;
-                int cellsToClear = (ocrTextGraphemeCount + 1) * tableRowStride;
-
-                Array.Fill(penaltyTable, int.MaxValue, 0, cellsToClear);
-                Array.Clear(backtraceTable, 0, cellsToClear);
+                Array.Fill(penaltyTable, int.MaxValue, 0, tableRowStride);
                 penaltyTable[0] = 0;
 
                 for (int j = 0; j <= ocrTextGraphemeCount; j++)
                 {
-                    int currentRowOffset = j * tableRowStride;
-                    int nextRowOffset = currentRowOffset + tableRowStride;
+                    int currentRowOffset = (j & 1) * tableRowStride;
+                    int nextRowOffset = ((j + 1) & 1) * tableRowStride;
+                    int currentBacktraceRowOffset = j * tableRowStride;
+                    int nextBacktraceRowOffset = currentBacktraceRowOffset + tableRowStride;
+                    if (j < ocrTextGraphemeCount)
+                    {
+                        Array.Fill(penaltyTable, int.MaxValue, nextRowOffset, tableRowStride);
+                    }
                     int minK = Math.Max(0, j - bandRadius);
                     int maxK = Math.Min(textHookerTextLength, j + bandRadius);
 
@@ -166,7 +174,7 @@ internal static class TextCorrectionUtils
                             if (penalty < penaltyTable[destination])
                             {
                                 penaltyTable[destination] = penalty;
-                                backtraceTable[destination] = AlignmentDirection.BacktraceSkipTextHookerGrapheme;
+                                backtraceTable[currentBacktraceRowOffset + k + 1] = AlignmentDirection.BacktraceSkipTextHookerGrapheme;
                             }
                         }
 
@@ -175,7 +183,7 @@ internal static class TextCorrectionUtils
                             int ocrCharacterIndex = ocrGraphemeBoundaries[j];
                             bool isWhitespaceOnly = char.IsWhiteSpace(normalizedOcrText[ocrCharacterIndex]);
 
-                            bool isAtLeadingEdge = (k is 0) && (j < MaxLeadingEdgeSkips);
+                            bool isAtLeadingEdge = k is 0 && (j < MaxLeadingEdgeSkips);
                             bool isAtTrailingEdge = (k == textHookerTextLength) && (j >= trailingSkipStartIndex);
 
                             // Move 2: Skip OCR grapheme (vertical)
@@ -186,7 +194,7 @@ internal static class TextCorrectionUtils
                                 if (penalty < penaltyTable[destination])
                                 {
                                     penaltyTable[destination] = penalty;
-                                    backtraceTable[destination] = AlignmentDirection.BacktraceKeepOcrGrapheme;
+                                    backtraceTable[nextBacktraceRowOffset + k] = AlignmentDirection.BacktraceKeepOcrGrapheme;
                                 }
                             }
 
@@ -203,14 +211,14 @@ internal static class TextCorrectionUtils
                                 if (totalDiagonalPenalty < penaltyTable[dest])
                                 {
                                     penaltyTable[dest] = totalDiagonalPenalty;
-                                    backtraceTable[dest] = AlignmentDirection.BacktraceMatchingGraphemes;
+                                    backtraceTable[nextBacktraceRowOffset + k + 1] = AlignmentDirection.BacktraceMatchingGraphemes;
                                 }
                             }
                         }
                     }
                 }
 
-                int lastRowOffset = ocrTextGraphemeCount * tableRowStride;
+                int lastRowOffset = (ocrTextGraphemeCount & 1) * tableRowStride;
 
                 int terminalMinJ = Math.Max(0, ocrTextGraphemeCount - bandRadius);
                 int terminalMaxJ = Math.Min(textHookerTextLength, ocrTextGraphemeCount + bandRadius);
@@ -256,6 +264,11 @@ internal static class TextCorrectionUtils
                             textHookerTextStartIndex, backtraceTable, tableRowStride,
                             ocrTextGraphemeCount, j, bestResultBuffer);
 
+                        if (writePos < 0)
+                        {
+                            return false;
+                        }
+
                         lowestPenaltyScore = totalPenalty;
                         isResultAmbiguous = false;
                         bestResultStartIndex = writePos;
@@ -268,6 +281,11 @@ internal static class TextCorrectionUtils
                             normalizedTextHookerText, textHookerGraphemeBoundaries,
                             textHookerTextStartIndex, backtraceTable, tableRowStride,
                             ocrTextGraphemeCount, j, comparisonBuffer);
+
+                        if (writePos < 0)
+                        {
+                            return false;
+                        }
 
                         int compLength = comparisonBuffer.Length - writePos;
                         if (!comparisonBuffer.AsSpan(writePos, compLength).SequenceEqual(bestResultBuffer.AsSpan(bestResultStartIndex, bestResultLength)))
@@ -314,7 +332,7 @@ internal static class TextCorrectionUtils
     }
 
     // Traces the backtrace table from (endingOcrIndex, endingHookerIndex) back to (0, 0) writing characters in reverse into the tail of characterBuffer.
-    // Returns the write position: the result occupies characterBuffer[writePos..Length].
+    // Returns the write position, or -1 for an incomplete path: the result occupies characterBuffer[writePos..Length].
     private static int ReconstructResult(
         string ocrText, int[] ocrGraphemeBoundaries,
         string textHookerText, int[] textHookerGraphemeBoundaries,
@@ -363,7 +381,7 @@ internal static class TextCorrectionUtils
                 default:
                 {
                     Debug.Assert(false);
-                    break;
+                    return -1;
                 }
             }
         }
