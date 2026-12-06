@@ -199,7 +199,7 @@ internal static class ConfigManager
             return defaultValue;
         }
 
-        if (Enum.TryParse(valueFromConfig, true, out T value))
+        if (Enum.TryParse(valueFromConfig, true, out T value) && Enum.IsDefined(value))
         {
             return value;
         }
@@ -218,7 +218,7 @@ internal static class ConfigManager
         // If setting count increased that means the key did not exist before
         if (section.SettingCount > settingCount)
         {
-            string? defaultValueStr = defaultValue.ToString();
+            string? defaultValueStr = defaultValue.ToString(CultureInfo.InvariantCulture);
             Debug.Assert(defaultValueStr is not null);
             setting.RawValue = defaultValueStr;
             setting.Comment = defaultComment;
@@ -230,7 +230,7 @@ internal static class ConfigManager
             return value;
         }
 
-        string? defaultValueString = defaultValue.ToString();
+        string? defaultValueString = defaultValue.ToString(CultureInfo.InvariantCulture);
         Debug.Assert(defaultValueString is not null);
         setting.RawValue = defaultValueString;
         return defaultValue;

@@ -79,9 +79,7 @@ internal static class MapperUtils
                     OwocrSymbol owocrSymbol = owocrWord.Symbols[j];
 
                     int symbolGraphemeCount = owocrSymbol.Text.GetGraphemeCount();
-                    int symbolSeparatorGraphemeCount = owocrSymbol.Separator is not null
-                        ? owocrSymbol.Separator.GetGraphemeCount()
-                        : 0;
+                    int symbolSeparatorGraphemeCount = owocrSymbol.Separator?.GetGraphemeCount() ?? 0;
 
                     int symbolSeparatorCharLength = owocrSymbol.Separator?.Length ?? 0;
 
@@ -97,9 +95,7 @@ internal static class MapperUtils
             }
 
             int wordGraphemeCount = owocrWord.Text.GetGraphemeCount();
-            int wordSeparatorGraphemeCount = owocrWord.Separator is not null
-                ? owocrWord.Separator.GetGraphemeCount()
-                : 0;
+            int wordSeparatorGraphemeCount = owocrWord.Separator?.GetGraphemeCount() ?? 0;
 
             int wordSeparatorCharLength = owocrWord.Separator?.Length ?? 0;
 

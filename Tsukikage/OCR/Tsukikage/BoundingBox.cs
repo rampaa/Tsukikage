@@ -30,8 +30,7 @@ internal readonly record struct BoundingBox
         CenterY = imageProperties.Y.Value + (boundingBox.CenterY * imageProperties.Height);
 
         float negativeRotationZ = -boundingBox.RotationZ ?? 0;
-        CosNegativeRotation = MathF.Cos(negativeRotationZ);
-        SinNegativeRotation = MathF.Sin(negativeRotationZ);
+        (SinNegativeRotation, CosNegativeRotation) = MathF.SinCos(negativeRotationZ);
 
         WidthReciprocal = 1.0f / imageWidth;
         HeightReciprocal = 1.0f / imageHeight;
