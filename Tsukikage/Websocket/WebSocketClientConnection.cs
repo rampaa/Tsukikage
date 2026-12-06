@@ -107,9 +107,9 @@ internal sealed class WebSocketClientConnection : IDisposable
         }
     }
 
-    private Task ListenWebSocket(bool textHookerConnection, CancellationToken cancellationToken)
+    private async Task ListenWebSocket(bool textHookerConnection, CancellationToken cancellationToken)
     {
-        return Task.Run(async () =>
+        await Task.Run(async () =>
         {
             do
             {
@@ -227,7 +227,7 @@ internal sealed class WebSocketClientConnection : IDisposable
                 await Task.Delay(TimeSpan.FromSeconds(1), cancellationToken).ConfigureAwait(false);
             }
             while (!cancellationToken.IsCancellationRequested);
-        }, CancellationToken.None);
+        }, CancellationToken.None).ConfigureAwait(false);
     }
 
     public void Dispose()

@@ -4,7 +4,7 @@ Tsukikage is a program that reads the JSON output produced by [OwOCR](https://gi
 Download from the [releases page](https://github.com/rampaa/Tsukikage/releases).
 
 ## System requirements
-* .NET Desktop Runtime 10.0 or later
+* .NET Desktop Runtime 11.0 or later
 
 ## How do I use Tsukikage?
 
