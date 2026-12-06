@@ -1,7 +1,6 @@
 using System.ComponentModel;
 using System.Diagnostics;
 using System.Runtime.InteropServices;
-using Microsoft.Win32.SafeHandles;
 using Tsukikage.OCR;
 using static Tsukikage.Interop.WinApi.NativeMethods;
 
@@ -25,9 +24,6 @@ internal static partial class WinApi
         internal const uint GMEM_MOVEABLE = 0x0002;
         internal const int WM_INPUT = 0x00FF;
         internal const int RIDEV_INPUTSINK = 0x00000100;
-        internal const uint SYNCHRONIZE = 0x00100000;
-
-        internal delegate nint LowLevelMouseProc(int nCode, nint wParam, nint lParam);
 
         [UnmanagedFunctionPointer(CallingConvention.StdCall)]
         internal delegate nint WndProc(nint hWnd, uint msg, nint wParam, nint lParam);
@@ -71,6 +67,7 @@ internal static partial class WinApi
             public nint lParam;
             public uint time;
             public Point pt;
+            public uint lPrivate;
 
             public readonly bool Equals(MSG other)
             {
@@ -79,6 +76,7 @@ internal static partial class WinApi
                     && wParam == other.wParam
                     && lParam == other.lParam
                     && time == other.time
+                    && lPrivate == other.lPrivate
                     && pt == other.pt;
             }
 
@@ -89,7 +87,7 @@ internal static partial class WinApi
 
             public override readonly int GetHashCode()
             {
-                return HashCode.Combine(hwnd, message, wParam, lParam, time, pt);
+                return HashCode.Combine(hwnd, message, wParam, lParam, time, pt, lPrivate);
             }
 
             public static bool operator ==(MSG left, MSG right) => left.Equals(right);
@@ -174,15 +172,6 @@ internal static partial class WinApi
         [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
         internal static partial nint GlobalFree(nint hMem);
 
-        [LibraryImport(User32, EntryPoint = "IsClipboardFormatAvailable")]
-        [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
-        [return: MarshalAs(UnmanagedType.Bool)]
-        internal static partial bool IsClipboardFormatAvailable(uint format);
-
-        [LibraryImport(User32, EntryPoint = "GetClipboardData", SetLastError = true)]
-        [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
-        internal static partial nint GetClipboardData(uint uFormat);
-
         [LibraryImport(Kernel32, EntryPoint = "GlobalLock", SetLastError = true)]
         [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
         internal static partial nint GlobalLock(nint hMem);
@@ -196,10 +185,6 @@ internal static partial class WinApi
         [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
         [return: MarshalAs(UnmanagedType.Bool)]
         internal static partial bool RegisterRawInputDevices([In] RAWINPUTDEVICE[] pRawInputDevices, int uiNumDevices, int cbSize);
-
-        [LibraryImport(User32, EntryPoint = "GetRawInputData", SetLastError = true)]
-        [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
-        internal static partial uint GetRawInputData(nint hRawInput, uint uiCommand, nint pData, ref uint pcbSize, uint cbSizeHeader);
 
         [LibraryImport(User32, EntryPoint = "GetCursorPos", SetLastError = true)]
         [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
@@ -234,24 +219,6 @@ internal static partial class WinApi
         [LibraryImport(User32, EntryPoint = "WindowFromPoint", StringMarshalling = StringMarshalling.Utf16, SetLastError = true)]
         [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
         public static partial nint WindowFromPoint(Point point);
-
-        [LibraryImport(User32, EntryPoint = "AddClipboardFormatListener", SetLastError = true)]
-        [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
-        [return: MarshalAs(UnmanagedType.Bool)]
-        internal static partial bool AddClipboardFormatListener(nint hwnd);
-
-        [LibraryImport(User32, EntryPoint = "RemoveClipboardFormatListener", SetLastError = true)]
-        [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
-        [return: MarshalAs(UnmanagedType.Bool)]
-        internal static partial bool RemoveClipboardFormatListener(nint hwnd);
-
-        [LibraryImport(User32, EntryPoint = "GetClipboardSequenceNumber")]
-        [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
-        internal static partial uint GetClipboardSequenceNumber();
-
-        [LibraryImport(User32, EntryPoint = "SetWindowsHookExW", SetLastError = true)]
-        [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
-        internal static partial nint SetWindowsHookEx(int idHook, LowLevelMouseProc lpfn, nint hMod, uint dwThreadId);
 
         [DllImport(User32, EntryPoint = "RegisterClassW", SetLastError = true)]
         [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
@@ -288,40 +255,6 @@ internal static partial class WinApi
         [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
         [return: MarshalAs(UnmanagedType.Bool)]
         internal static partial bool AllocConsole();
-
-        [LibraryImport(Kernel32, EntryPoint = "OpenEventW", SetLastError = true)]
-        [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
-        public static partial SafeWaitHandle OpenEventW(uint dwDesiredAccess, [MarshalAs(UnmanagedType.Bool)] bool bInheritHandle, [MarshalAs(UnmanagedType.LPWStr)] string lpName);
-
-        [LibraryImport(User32, EntryPoint = "CallNextHookEx", SetLastError = true)]
-        [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
-#pragma warning disable CA1711 // Identifiers should not have incorrect suffix
-        internal static partial nint CallNextHookEx(IntPtr hhk, int nCode, IntPtr wParam, IntPtr lParam);
-#pragma warning restore CA1711 // Identifiers should not have incorrect suffix
-
-#if X86
-        [LibraryImport("user32.dll", EntryPoint = "SetWindowLongW", SetLastError = true)]
-        [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
-        private static partial int SetWindowLongPtr32(nint hWnd, int nIndex, int dwNewLong);
-
-        internal static nint SetWindowLongPtr(nint hWnd, int nIndex, nint dwNewLong)
-        {
-            return SetWindowLongPtr32(hWnd, nIndex, (int)dwNewLong);
-        }
-
-        [LibraryImport("user32.dll", EntryPoint = "GetWindowLongW", SetLastError = true)]
-        [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
-        internal static partial int GetWindowLongPtr(nint hWnd, int nIndex);
-
-#elif X64 || ARM64
-        [LibraryImport("user32.dll", EntryPoint = "SetWindowLongPtrW", SetLastError = true)]
-        [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
-        internal static partial nint SetWindowLongPtr(nint hWnd, int nIndex, nint dwNewLong);
-
-        [LibraryImport("user32.dll", EntryPoint = "GetWindowLongPtrW", SetLastError = true)]
-        [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
-        internal static partial nint GetWindowLongPtr(nint hWnd, int nIndex);
-#endif
 
         // ReSharper restore InconsistentNaming
     }
@@ -495,36 +428,10 @@ internal static partial class WinApi
         }
     }
 
-    public static Process? GetProcessByWindowClassName(string windowClassName)
-    {
-        nint windowHandle = FindWindow(windowClassName);
-        return windowHandle is not 0
-            ? GetProcessByWindowHandle(windowHandle)
-            : null;
-    }
-
-    public static bool IsEventStopped(string eventName)
-    {
-        using SafeWaitHandle handle = OpenEventW(SYNCHRONIZE, false, eventName);
-        return handle.IsInvalid;
-    }
-
     public static Process? GetProcessByWindowHandle(nint windowHandle)
     {
         uint threadId = GetWindowThreadProcessId(windowHandle, out uint pid);
-        if (threadId is 0)
-        {
-            return null;
-        }
-
-        try
-        {
-            return Process.GetProcessById((int)pid);
-        }
-        catch (ArgumentException)
-        {
-            return null;
-        }
+        return threadId is not 0 && Process.TryGetProcessById((int)pid, out Process? process) ? process : null;
     }
 
     public static nint GetTopmostWindow()
