@@ -2,6 +2,7 @@ using System.Collections.Concurrent;
 using System.Net.Sockets;
 using System.Text;
 using Fleck;
+using Tsukikage.Utilities;
 
 namespace Tsukikage.Websocket;
 
@@ -55,11 +56,11 @@ internal static class WebsocketServerUtils
 
     public static void Broadcast(string message)
     {
-        foreach (IWebSocketConnection socket in Clients.Keys)
+        foreach ((IWebSocketConnection socket, _) in Clients)
         {
             if (socket.IsAvailable)
             {
-                _ = socket.Send(message);
+                socket.Send(message).SafeFireAndForget("Failed to send WebSocket output");
             }
         }
     }

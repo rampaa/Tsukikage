@@ -17,7 +17,7 @@ internal static class OcrUtils
     public static OcrResult? OcrResult
     {
         get => Volatile.Read(ref field);
-        set
+        private set
         {
             lock (s_outputDelayLock)
             {

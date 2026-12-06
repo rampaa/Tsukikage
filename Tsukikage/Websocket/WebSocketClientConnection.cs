@@ -8,8 +8,11 @@ namespace Tsukikage.Websocket;
 
 internal sealed class WebSocketClientConnection : IDisposable
 {
-    private ClientWebSocket? _webSocketClient;
     private CancellationTokenSource? _webSocketCancellationTokenSource;
+    private Task? _listenTask;
+    private ClientWebSocket? _webSocketClient;
+    private Task? _closeTask;
+    private readonly Lock _lifecycleLock = new();
     private readonly Uri _webSocketUri;
 
     public WebSocketClientConnection(Uri webSocketUri)
@@ -19,29 +22,88 @@ internal sealed class WebSocketClientConnection : IDisposable
 
     public async Task Disconnect()
     {
-        if (_webSocketClient?.State is WebSocketState.Open)
+        CancellationTokenSource? cancellationTokenSource;
+        Task? listenTask;
+        Task closeTask;
+        lock (_lifecycleLock)
         {
-            await _webSocketClient.CloseOutputAsync(WebSocketCloseStatus.NormalClosure, nameof(WebSocketCloseStatus.NormalClosure), CancellationToken.None).ConfigureAwait(false);
+            cancellationTokenSource = _webSocketCancellationTokenSource;
+            if (cancellationTokenSource is null)
+            {
+                return;
+            }
+
+            listenTask = _listenTask;
+            closeTask = _closeTask ??= CloseOutputAsync(_webSocketClient);
         }
 
-        if (_webSocketCancellationTokenSource is null)
+        await closeTask.ConfigureAwait(false);
+        Task cancellationTask;
+        lock (_lifecycleLock)
+        {
+            cancellationTask = ReferenceEquals(_webSocketCancellationTokenSource, cancellationTokenSource)
+                ? cancellationTokenSource.CancelAsync()
+                : Task.CompletedTask;
+        }
+
+        await cancellationTask.ConfigureAwait(false);
+
+        if (listenTask is not null)
+        {
+            try
+            {
+                await listenTask.ConfigureAwait(false);
+            }
+            catch (OperationCanceledException) when (cancellationTokenSource.IsCancellationRequested)
+            {
+                // Cancellation also interrupts the reconnect delay.
+            }
+        }
+
+        lock (_lifecycleLock)
+        {
+            if (ReferenceEquals(_webSocketCancellationTokenSource, cancellationTokenSource))
+            {
+                _webSocketCancellationTokenSource = null;
+                _listenTask = null;
+                _closeTask = null;
+                cancellationTokenSource.Dispose();
+            }
+        }
+    }
+
+    private static async Task CloseOutputAsync(ClientWebSocket? webSocketClient)
+    {
+        if (webSocketClient is null)
         {
             return;
         }
 
-        await _webSocketCancellationTokenSource.CancelAsync().ConfigureAwait(false);
-        _webSocketCancellationTokenSource.Dispose();
-        _webSocketClient?.Dispose();
-        _webSocketCancellationTokenSource = null;
-        _webSocketClient = null;
+        try
+        {
+            if (webSocketClient.State is WebSocketState.Open or WebSocketState.CloseReceived)
+            {
+                using CancellationTokenSource timeout = new(TimeSpan.FromMilliseconds(250));
+                await webSocketClient.CloseOutputAsync(WebSocketCloseStatus.NormalClosure,
+                    nameof(WebSocketCloseStatus.NormalClosure), timeout.Token).ConfigureAwait(false);
+            }
+        }
+        catch (Exception ex) when (ex is OperationCanceledException or WebSocketException or InvalidOperationException)
+        {
+            Debug.WriteLine($"Could not send WebSocket close frame: {ex.Message}");
+        }
     }
 
     public void Connect(bool textHookerConnection)
     {
-        if (_webSocketCancellationTokenSource is null)
+        lock (_lifecycleLock)
         {
-            _webSocketCancellationTokenSource = new CancellationTokenSource();
-            ListenWebSocket(textHookerConnection, _webSocketCancellationTokenSource.Token).SafeFireAndForget("Unexpected error while listening the WebSocket");
+            if (_webSocketCancellationTokenSource is null)
+            {
+                _webSocketCancellationTokenSource = new CancellationTokenSource();
+                _listenTask = ListenWebSocket(textHookerConnection, _webSocketCancellationTokenSource.Token);
+                _listenTask.SafeFireAndForget("Unexpected error while listening the WebSocket");
+            }
         }
     }
 
@@ -55,7 +117,16 @@ internal sealed class WebSocketClientConnection : IDisposable
                 {
                     using ClientWebSocket webSocketClient = new();
                     await webSocketClient.ConnectAsync(_webSocketUri, cancellationToken).ConfigureAwait(false);
-                    _webSocketClient = webSocketClient;
+
+                    lock (_lifecycleLock)
+                    {
+                        if (_closeTask is not null || cancellationToken.IsCancellationRequested)
+                        {
+                            return;
+                        }
+
+                        _webSocketClient = webSocketClient;
+                    }
 
                     Console.WriteLine($"Connected to {(textHookerConnection ? "Text Hooker" : "OCR Engine")}");
 
@@ -70,11 +141,6 @@ internal sealed class WebSocketClientConnection : IDisposable
                                 ValueWebSocketReceiveResult result = await webSocketClient.ReceiveAsync(buffer, cancellationToken).ConfigureAwait(false);
                                 if (cancellationToken.IsCancellationRequested)
                                 {
-                                    if (webSocketClient.State is WebSocketState.Open)
-                                    {
-                                        await webSocketClient.CloseAsync(WebSocketCloseStatus.NormalClosure, nameof(WebSocketCloseStatus.NormalClosure), CancellationToken.None).ConfigureAwait(false);
-                                    }
-
                                     return;
                                 }
 
@@ -92,34 +158,33 @@ internal sealed class WebSocketClientConnection : IDisposable
                                             buffer = rentedBuffer;
                                         }
 
-                                        result = await webSocketClient.ReceiveAsync(buffer[totalBytesReceived..], CancellationToken.None).ConfigureAwait(false);
+                                        result = await webSocketClient.ReceiveAsync(buffer[totalBytesReceived..], cancellationToken).ConfigureAwait(false);
+                                        if (result.MessageType is WebSocketMessageType.Close)
+                                        {
+                                            break;
+                                        }
+
                                         totalBytesReceived += result.Count;
                                     }
 
+                                    if (result.MessageType is WebSocketMessageType.Close)
+                                    {
+                                        break;
+                                    }
+
                                     string text = WebsocketServerUtils.Utf8NoBom.GetString(buffer.Span[..totalBytesReceived]);
+                                    Debug.WriteLine(text.Length is not 0 ? text : "Received empty message");
                                     OcrUtils.ProcessWebSocketText(text, textHookerConnection);
                                 }
                                 else if (result.MessageType is WebSocketMessageType.Close)
                                 {
                                     Debug.WriteLine("WebSocket server is closed");
-                                    if (!textHookerConnection)
-                                    {
-                                        OcrUtils.OcrResult = null;
-                                        OcrUtils.SendEmptyString();
-                                    }
-
                                     break;
                                 }
                             }
                             catch (WebSocketException webSocketException)
                             {
                                 await Console.Error.WriteLineAsync($"WebSocket server is closed unexpectedly\n{webSocketException}").ConfigureAwait(false);
-                                if (!textHookerConnection)
-                                {
-                                    OcrUtils.OcrResult = null;
-                                    OcrUtils.SendEmptyString();
-                                }
-
                                 break;
                             }
                         }
@@ -138,25 +203,28 @@ internal sealed class WebSocketClientConnection : IDisposable
                 catch (OperationCanceledException)
                 {
                     await Console.Error.WriteLineAsync("WebSocket connection was cancelled.").ConfigureAwait(false);
-                    if (!textHookerConnection)
-                    {
-                        OcrUtils.OcrResult = null;
-                        OcrUtils.SendEmptyString();
-                    }
                     return;
                 }
 
                 catch (Exception ex)
                 {
                     await Console.Error.WriteLineAsync($"An unexpected error occured while listening the websocket server at {_webSocketUri}\n{ex}").ConfigureAwait(false);
-                    if (!textHookerConnection)
-                    {
-                        OcrUtils.OcrResult = null;
-                        OcrUtils.SendEmptyString();
-                    }
-
                     return;
                 }
+                finally
+                {
+                    lock (_lifecycleLock)
+                    {
+                        _webSocketClient = null;
+                    }
+
+                    if (!textHookerConnection)
+                    {
+                        OcrUtils.ClearOcrResult();
+                    }
+                }
+
+                await Task.Delay(TimeSpan.FromSeconds(1), cancellationToken).ConfigureAwait(false);
             }
             while (!cancellationToken.IsCancellationRequested);
         }, CancellationToken.None);
@@ -164,10 +232,6 @@ internal sealed class WebSocketClientConnection : IDisposable
 
     public void Dispose()
     {
-        _webSocketClient?.Dispose();
-        _webSocketClient = null;
-
-        _webSocketCancellationTokenSource?.Dispose();
-        _webSocketCancellationTokenSource = null;
+        Disconnect().GetAwaiter().GetResult();
     }
 }
