@@ -172,9 +172,8 @@ internal sealed class WebSocketClientConnection : IDisposable
                                         break;
                                     }
 
-                                    string text = WebsocketServerUtils.Utf8NoBom.GetString(buffer.Span[..totalBytesReceived]);
-                                    Debug.WriteLine(text.Length is not 0 ? text : "Received empty message");
-                                    OcrUtils.ProcessWebSocketText(text, textHookerConnection);
+                                    Debug.WriteLine(totalBytesReceived is not 0 ? WebsocketServerUtils.Utf8NoBom.GetString(buffer.Span[..totalBytesReceived]) : "Received empty message");
+                                    OcrUtils.ProcessWebSocketText(buffer.Span[..totalBytesReceived], textHookerConnection);
                                 }
                                 else if (result.MessageType is WebSocketMessageType.Close)
                                 {

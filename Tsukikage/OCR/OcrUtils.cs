@@ -3,6 +3,7 @@ using System.Diagnostics;
 using System.Globalization;
 using System.Text;
 using System.Text.Json;
+using System.Text.Unicode;
 using Tsukikage.Interop;
 using Tsukikage.OCR.OwOCR;
 using Tsukikage.OCR.Tsukikage;
@@ -53,7 +54,7 @@ internal static class OcrUtils
 
     private static readonly Timer s_outputDelayTimer = new(OutputDelayTimerElapsed, null, Timeout.Infinite, Timeout.Infinite);
 
-    public static void ProcessWebSocketText(string text, bool isTextFromTextHooker)
+    public static void ProcessWebSocketText(ReadOnlySpan<byte> text, bool isTextFromTextHooker)
     {
         lock (s_inputLock)
         {
@@ -90,7 +91,7 @@ internal static class OcrUtils
             }
             else
             {
-                string trimmedText = text.Trim();
+                string trimmedText = WebsocketServerUtils.Utf8NoBom.GetString(text).Trim();
                 if (trimmedText.Length > 0)
                 {
                     string normalizedTextHookerText = trimmedText.IsNormalized(NormalizationForm.FormC)
@@ -264,6 +265,7 @@ internal static class OcrUtils
             foreach (Word word in line.Words)
             {
                 int wordStartIndex = currentIndex;
+                word.ParagraphCharOffset = wordStartIndex;
                 if (word.Graphemes is not null)
                 {
                     foreach (Grapheme grapheme in word.Graphemes)
@@ -341,7 +343,7 @@ internal static class OcrUtils
                     }
                 }
 
-                words[wordIndex] = new Word(sourceWord.Text, sourceWord.BoundingBox, graphemes, sourceWord.GraphemeCount, sourceWord.SeparatorGraphemeCount, sourceWord.SeparatorCharLength);
+                words[wordIndex] = new Word(sourceWord.Text, sourceWord.BoundingBox, graphemes, sourceWord.GraphemeCount, sourceWord.SeparatorGraphemeCount, sourceWord.SeparatorCharLength, sourceWord.ParagraphCharOffset);
             }
 
             lines[lineIndex] = new Line(sourceLine.BoundingBox, words, sourceLine.Text, sourceLine.WritingDirection);
@@ -353,11 +355,20 @@ internal static class OcrUtils
         };
     }
 
-    private static OcrResult? GetOcrResultFromJson(string text)
+    private static OcrResult? GetOcrResultFromJson(ReadOnlySpan<byte> text)
     {
         try
         {
-            OwocrOcrResult? owocrOcrResult = JsonSerializer.Deserialize(text, OcrResultJsonContext.Default.OwocrOcrResult);
+            OwocrOcrResult? owocrOcrResult;
+            try
+            {
+                owocrOcrResult = JsonSerializer.Deserialize(text, OcrResultJsonContext.Default.OwocrOcrResult);
+            }
+            catch (JsonException) when (Utf8.IndexOfInvalidSubsequence(text) >= 0)
+            {
+                // Preserve the previous decoder's replacement of malformed UTF-8.
+                owocrOcrResult = JsonSerializer.Deserialize(WebsocketServerUtils.Utf8NoBom.GetString(text), OcrResultJsonContext.Default.OwocrOcrResult);
+            }
 
             OcrResult? ocrResult = owocrOcrResult?.ToOcrResult();
             if (ocrResult is null)
@@ -452,19 +463,15 @@ internal static class OcrUtils
                     continue;
                 }
 
-                Line[] lines = paragraph.Lines;
-                for (int lineIndex = 0; lineIndex < lines.Length; lineIndex++)
+                foreach (Line line in paragraph.Lines)
                 {
-                    Line line = lines[lineIndex];
                     if (!line.BoundingBox.IsMouseOver(mousePosition))
                     {
                         continue;
                     }
 
-                    Word[] words = line.Words;
-                    for (int wordIndex = 0; wordIndex < words.Length; wordIndex++)
+                    foreach (Word word in line.Words)
                     {
-                        Word word = words[wordIndex];
                         if (!word.BoundingBox.IsMouseOver(mousePosition))
                         {
                             continue;
@@ -473,18 +480,7 @@ internal static class OcrUtils
                         string output;
                         if (ConfigManager.OutputType is OutputPayload.GraphemeInfo or OutputPayload.TextStartingFromPosition)
                         {
-                            int charStartIndex = 0;
-                            for (int prevLineIndex = 0; prevLineIndex < lineIndex; prevLineIndex++)
-                            {
-                                Line prevLine = lines[prevLineIndex];
-                                charStartIndex += prevLine.Text.Length;
-                            }
-
-                            for (int prevWordIndex = 0; prevWordIndex < wordIndex; prevWordIndex++)
-                            {
-                                Word prevWord = words[prevWordIndex];
-                                charStartIndex += prevWord.Text.Length + prevWord.SeparatorCharLength;
-                            }
+                            int charStartIndex = word.ParagraphCharOffset;
 
                             if (word.GraphemeCount > 1)
                             {
@@ -511,13 +507,8 @@ internal static class OcrUtils
 
                                 if (!graphemeFound)
                                 {
-                                    int graphemeCount = word.GraphemeCount;
-                                    if (graphemeCount > 1)
-                                    {
-                                        int graphemeIndex = word.GetGraphemeIndexFromPosition(mousePosition, graphemeCount, line.WritingDirection);
-
-                                        charStartIndex += word.Text.AsSpan().GetGraphemeCharIndex(graphemeIndex);
-                                    }
+                                    int graphemeIndex = word.GetGraphemeIndexFromPosition(mousePosition, word.GraphemeCount, line.WritingDirection);
+                                    charStartIndex += word.Text.AsSpan().GetGraphemeCharIndex(graphemeIndex);
                                 }
                             }
 
@@ -565,13 +556,9 @@ internal static class OcrUtils
 
                                 if (!graphemeFound)
                                 {
-                                    int graphemeCount = word.GraphemeCount;
-                                    if (graphemeCount > 1)
-                                    {
-                                        int graphemeIndex = word.GetGraphemeIndexFromPosition(mousePosition, graphemeCount, line.WritingDirection);
-                                        int charIndex = word.Text.AsSpan().GetGraphemeCharIndex(graphemeIndex);
-                                        output = StringInfo.GetNextTextElement(word.Text, charIndex);
-                                    }
+                                    int graphemeIndex = word.GetGraphemeIndexFromPosition(mousePosition, word.GraphemeCount, line.WritingDirection);
+                                    int charIndex = word.Text.AsSpan().GetGraphemeCharIndex(graphemeIndex);
+                                    output = StringInfo.GetNextTextElement(word.Text, charIndex);
                                 }
                             }
                         }

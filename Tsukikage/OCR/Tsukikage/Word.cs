@@ -4,7 +4,7 @@ using Tsukikage.Utilities;
 namespace Tsukikage.OCR.Tsukikage;
 
 // ReSharper disable once ClassNeverInstantiated.Global
-internal sealed record class Word(string Text, in BoundingBox BoundingBox, Grapheme[]? Graphemes, int GraphemeCount, int SeparatorGraphemeCount, int SeparatorCharLength)
+internal sealed record class Word(string Text, in BoundingBox BoundingBox, Grapheme[]? Graphemes, int GraphemeCount, int SeparatorGraphemeCount, int SeparatorCharLength, int ParagraphCharOffset)
 {
     public BoundingBox BoundingBox { get; } = BoundingBox;
     public string Text { get; set; } = Text;
@@ -12,6 +12,7 @@ internal sealed record class Word(string Text, in BoundingBox BoundingBox, Graph
     public int GraphemeCount { get; } = GraphemeCount;
     public int SeparatorGraphemeCount { get; } = SeparatorGraphemeCount;
     public int SeparatorCharLength { get; set; } = SeparatorCharLength;
+    public int ParagraphCharOffset { get; set; } = ParagraphCharOffset;
 
     public int GetGraphemeIndexFromPosition(Point mousePosition, int graphemeCount, WritingDirection writingDirection)
     {

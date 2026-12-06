@@ -1,4 +1,3 @@
-using System.Text.Json;
 using System.Text.Json.Serialization;
 using Tsukikage.OCR;
 using Tsukikage.OCR.OwOCR;
@@ -11,11 +10,6 @@ internal sealed partial class OcrResultJsonContext : JsonSerializerContext
 {
     static OcrResultJsonContext()
     {
-        Default = new OcrResultJsonContext(CreateJsonSerializerOptions());
-    }
-
-    private static JsonSerializerOptions CreateJsonSerializerOptions()
-    {
-        return JsonOptions.s_jsoWithEnumConverter;
+        Default = new OcrResultJsonContext(JsonOptions.s_jsoWithEnumConverter);
     }
 }

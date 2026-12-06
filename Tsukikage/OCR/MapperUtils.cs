@@ -31,10 +31,11 @@ internal static class MapperUtils
     private static Paragraph ToParagraph(this OwocrParagraph owocrParagraph, in OwocrImageProperties imageProperties)
     {
         Line[] lines = new Line[owocrParagraph.Lines.Length];
+        int paragraphCharOffset = 0;
         for (int i = 0; i < lines.Length; i++)
         {
             OwocrLine owocrLine = owocrParagraph.Lines[i];
-            lines[i] = owocrLine.ToLine(imageProperties, owocrParagraph.WritingDirection);
+            lines[i] = owocrLine.ToLine(imageProperties, owocrParagraph.WritingDirection, ref paragraphCharOffset);
         }
 
         return new Paragraph(new BoundingBox(owocrParagraph.BoundingBox, imageProperties), lines);
@@ -50,7 +51,7 @@ internal static class MapperUtils
         };
     }
 
-    private static Line ToLine(this OwocrLine owocrLine, in OwocrImageProperties imageProperties, OwocrWritingDirection? paragraphWritingDirection)
+    private static Line ToLine(this OwocrLine owocrLine, in OwocrImageProperties imageProperties, OwocrWritingDirection? paragraphWritingDirection, ref int paragraphCharOffset)
     {
         StringBuilder lineStringBuilder = new();
         StringBuilder? wordStringBuilder = null;
@@ -99,7 +100,8 @@ internal static class MapperUtils
 
             int wordSeparatorCharLength = owocrWord.Separator?.Length ?? 0;
 
-            words[i] = new Word(owocrWord.Text, new BoundingBox(owocrWord.BoundingBox, imageProperties), graphemes, wordGraphemeCount, wordSeparatorGraphemeCount, wordSeparatorCharLength);
+            words[i] = new Word(owocrWord.Text, new BoundingBox(owocrWord.BoundingBox, imageProperties), graphemes, wordGraphemeCount, wordSeparatorGraphemeCount, wordSeparatorCharLength, paragraphCharOffset);
+            paragraphCharOffset += owocrWord.Text.Length + wordSeparatorCharLength;
 
             _ = lineStringBuilder.Append(owocrWord.Text);
             if (owocrWord.Separator is not null)
