@@ -109,17 +109,25 @@ internal static class NetworkUtils
                 }
             }
 
-            await Program.CleanupAsync().ConfigureAwait(false);
-
-            using Process? process = Process.Start(new ProcessStartInfo
+            try
             {
-                WorkingDirectory = AppInfo.ApplicationPath,
-                FileName = "update-helper.cmd",
-                Arguments = Environment.ProcessId.ToString(CultureInfo.InvariantCulture),
-                UseShellExecute = true
-            });
+                await Program.CleanupAsync().ConfigureAwait(false);
 
-            Environment.Exit(0);
+                using Process? process = Process.Start(new ProcessStartInfo
+                {
+                    WorkingDirectory = AppInfo.ApplicationPath,
+                    FileName = "update-helper.cmd",
+                    Arguments = Environment.ProcessId.ToString(CultureInfo.InvariantCulture),
+                    UseShellExecute = true
+                });
+
+                Environment.Exit(0);
+            }
+            catch (Exception ex)
+            {
+                await Console.Error.WriteLineAsync($"Couldn't launch the updater.\n{ex.Message}").ConfigureAwait(false);
+                Environment.Exit(1);
+            }
         }
         else
         {

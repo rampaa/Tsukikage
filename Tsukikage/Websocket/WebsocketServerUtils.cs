@@ -25,33 +25,43 @@ internal static class WebsocketServerUtils
 
         FleckLog.Level = LogLevel.Info;
 
-        Server = new WebSocketServer(webSocketServerAddress.OriginalString)
+        WebSocketServer server = new(webSocketServerAddress.OriginalString)
         {
             RestartAfterListenError = true
         };
 
-        Server.Start(socket =>
+        try
         {
-            socket.OnOpen = () =>
+            server.Start(socket =>
             {
-                _ = Clients.TryAdd(socket, 0);
-                Console.WriteLine($"Client connected ({Clients.Count})");
-            };
+                socket.OnOpen = () =>
+                {
+                    _ = Clients.TryAdd(socket, 0);
+                    Console.WriteLine($"Client connected ({Clients.Count})");
+                };
 
-            socket.OnClose = () =>
-            {
-                _ = Clients.TryRemove(socket, out _);
-                Console.WriteLine($"Client disconnected ({Clients.Count})");
-            };
+                socket.OnClose = () =>
+                {
+                    _ = Clients.TryRemove(socket, out _);
+                    Console.WriteLine($"Client disconnected ({Clients.Count})");
+                };
 
-            socket.OnError = ex =>
-            {
-                _ = Clients.TryRemove(socket, out _);
-                Console.Error.WriteLine($"Socket error: {ex.Message}");
-            };
-        });
+                socket.OnError = ex =>
+                {
+                    _ = Clients.TryRemove(socket, out _);
+                    Console.Error.WriteLine($"Socket error: {ex.Message}");
+                };
+            });
 
-        return true;
+            Server = server;
+            return true;
+        }
+        catch (SocketException ex)
+        {
+            server.Dispose();
+            await Console.Error.WriteLineAsync($"WebSocket server couldn't start at {webSocketServerAddress.Host}:{webSocketServerAddress.Port}: {ex.Message}").ConfigureAwait(false);
+            return false;
+        }
     }
 
     public static void Broadcast(string message)
